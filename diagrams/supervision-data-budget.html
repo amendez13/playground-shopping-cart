@@ -98,6 +98,14 @@ tr.total td { font-weight: 650; border-top: 2px solid var(--border); }
 .tip { position: fixed; pointer-events: none; background: var(--surface-1); color: var(--text-primary);
   border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 13px;
   box-shadow: 0 4px 16px rgba(0,0,0,.12); opacity: 0; transition: opacity .1s; max-width: 280px; z-index: 10; }
+.hoverinfo { border-bottom: 1px dotted currentColor; cursor: help; white-space: nowrap; }
+.hoverinfo:focus { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
+.tip.wide { max-width: 360px; }
+.tip table { font-size: 12px; margin-top: 6px; }
+.tip td { padding: 2px 8px 2px 0; border-bottom: 1px solid var(--border); }
+.tip td.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tip tr.t td { font-weight: 650; border-bottom: 0; }
+.tip .foot { margin-top: 6px; color: var(--text-secondary); font-size: 12px; }
 .note { background: var(--warn-bg); border-left: 3px solid var(--warn-border); padding: 10px 14px; border-radius: 6px; font-size: 14px; }
 ul { margin: 6px 0 12px; padding-left: 20px; }
 li { margin: 3px 0; }
@@ -107,6 +115,7 @@ li { margin: 3px 0; }
 <main>
   <h1>Supervision Data Budget</h1>
   <p class="muted">What the Supervisor receives, and the throughput and storage it needs, under the redesign proposed in ADR 0007 (TimescaleDB history, S3 archive and disaster recovery, alerting KPIs in Prometheus). Defaults are the agreed worst case. Change any assumption and every figure updates. Estimates, to be confirmed with a load test.</p>
+  <p class="muted small">Deployment: on-premises at two sites, with both databases on machines in the same site as the Supervisor, so a network hop between them is a short LAN hop. The one exception is S3, which is <b>AWS S3</b>: archive and disaster-recovery copies leave the site over the WAN link to AWS.</p>
 
   <div class="tiles" id="tiles"></div>
 
@@ -145,6 +154,8 @@ li { margin: 3px 0; }
   <div class="card table-wrap"><table id="t-profiles"></table></div>
 
   <h2>2. Throughput</h2>
+  <p>Three separate flows: what arrives from the resource providers, what the Supervisor writes to TimescaleDB, and what goes to S3. Rates are daily averages unless marked as a burst.</p>
+  <h3>2.1 Data received from resource providers</h3>
   <div class="grid2">
     <div class="card table-wrap"><table id="t-throughput"></table></div>
     <div class="card">
@@ -153,6 +164,21 @@ li { margin: 3px 0; }
       <svg class="chart" id="c-polls" viewBox="0 0 520 250" role="img" aria-label="Requests per second by source"></svg>
     </div>
   </div>
+  <p class="small muted"><b>One request per poll:</b> the budget assumes each poll is one HTTP request that returns all the parameters of that profile at once, for example one request every 10 s for the 10 parameters of a user service's 10 s profile.</p>
+
+  <h3>2.2 Data written to TimescaleDB (separate instance)</h3>
+  <div class="card table-wrap"><table id="t-tsdb"></table></div>
+  <p class="small muted">Write-ahead log (WAL) volume is estimated as table bytes × the WAL factor (full-page writes and index changes). The compression job runs in the background: it reads the uncompressed chunks and writes compressed ones, so it adds the compressed volume as extra writes.</p>
+
+  <h3>2.3 Data written to AWS S3</h3>
+  <div class="card table-wrap"><table id="t-s3w"></table></div>
+  <p class="small muted">The archive export and backups run in windows, so their bursts are what the WAN link to AWS must carry. Write-ahead log archiving to the disaster-recovery bucket is continuous. All of these flows leave the site over the <b>WAN link to AWS</b> (section 2.4). Upload into S3 has no AWS transfer charge; reading data back for a restore does.</p>
+
+  <h3>2.4 Network traffic between components</h3>
+  <p>The Supervisor runs on its own Kubernetes compute nodes, and the operational PostgreSQL and TimescaleDB run on separate instances, so every flow below crosses the network. Everything runs on-premises, and the databases and the Supervisor are in the same site, so each hop is <b>a short LAN hop</b>. The budget still assumes the worst case of one hop on every flow. Only the copies to AWS S3 leave the site, over the <b>WAN link to AWS</b>.</p>
+  <div class="card table-wrap"><table id="t-net"></table></div>
+  <p class="small muted">Supervisor-to-TimescaleDB bytes are the binary <code>COPY</code> stream: each field carries a 4-byte length, and so does each element of the spectrum array, so the wire size is larger than the stored row. Chart reads depend on usage; set the open charts and chart loads in the assumptions.</p>
+  <p class="small muted"><b>Latency:</b> a LAN hop within the site adds roughly 0.1–0.5 ms per round trip, which is not a constraint at these rates. Batching (one <code>COPY</code> per batch of rows, one work-queue run per resource provider and tick) and pooled connections remain good practice for database load, not for the network. The WAN link to AWS sets the limit for the backup bursts and for restore time.</p>
 
   <h2>3. Storage</h2>
   <h3>Per day</h3>
@@ -171,10 +197,10 @@ li { margin: 3px 0; }
   <h3>Retention scenarios</h3>
   <div class="card table-wrap"><table id="t-retention"></table></div>
 
-  <h3>Archive and disaster recovery (S3)</h3>
+  <h3>Archive and disaster recovery (AWS S3)</h3>
   <div class="card table-wrap"><table id="t-s3"></table></div>
 
-  <h2>4. Database write load</h2>
+  <h2>4. Operational PostgreSQL: work-queue load</h2>
   <div class="card table-wrap"><table id="t-db"></table></div>
   <p class="small muted">One durable work-queue row per poll costs about three writes (insert, claim, complete). Batching one run per resource provider and tick brings that down to a handful of writes per second.</p>
 
@@ -188,7 +214,7 @@ li { margin: 3px 0; }
       <li>Which parameters belong to the 10 s, 60 s and 300 s profiles, and the names of the four SLA statuses.</li>
       <li>Hot retention for charts (30 days proposed) and archive retention.</li>
       <li>Recovery point and recovery time objectives.</li>
-      <li>Same PostgreSQL cluster as the operational data, or a separate one; decide after a load test.</li>
+      <li>Bandwidth of the WAN link to AWS available for backup bursts and restores, the AWS region, and whether the second site also runs Supervisor instances.</li>
       <li>Compression ratios are typical values, not measurements: confirm them by loading a day of realistic data.</li>
     </ul>
   </div>
@@ -203,7 +229,9 @@ const DEFAULTS = {
   rowBytesLo: 150, rowBytesHi: 180, compLo: 2, compHi: 6, archLo: 2, archHi: 4,
   specCompLo: 1.2, specCompHi: 1.5, aggCompLo: 5, aggCompHi: 10,
   hotDays: 30, uncompressedHours: 12, jsonBytesPerValue: 60,
-  kpis: 5, scrape: 60, rps: 20, walFactor: 1.75, backupCompression: 2.5, walKeepDays: 14,
+  kpis: 5, scrape: 60, rps: 100, walFactor: 1.75, backupCompression: 2.5, walKeepDays: 14,
+  archiveWindowH: 1, fullBackupWindowH: 4, diffBackupWindowH: 1, wanMbps: 1000,
+  openCharts: 500, chartRefresh: 20, chartLoadsPerMin: 30, kpiSeriesBytes: 120,
 };
 const FIELDS = [
   ["Scale", [["services", "User services", "", 1]]],
@@ -214,8 +242,11 @@ const FIELDS = [
                        ["compLo", "Compressed per value, low", "B", 0.5], ["compHi", "Compressed per value, high", "B", 0.5],
                        ["specCompLo", "Spectrum compression, low", "×", 0.1], ["specCompHi", "Spectrum compression, high", "×", 0.1]]],
   ["Retention", [["hotDays", "Hot retention", "days", 1], ["uncompressedHours", "Compress after", "h", 1]]],
-  ["Archive", [["archLo", "Parquet per value, low", "B", 0.5], ["archHi", "Parquet per value, high", "B", 0.5]]],
-  ["Alerting and operations", [["kpis", "KPIs per user service", "", 1], ["scrape", "Scrape interval", "s", 1],
+  ["Archive and backup", [["archLo", "Parquet per value, low", "B", 0.5], ["archHi", "Parquet per value, high", "B", 0.5],
+                          ["archiveWindowH", "Archive export window", "h", 0.5], ["fullBackupWindowH", "Full backup window", "h", 0.5],
+                          ["walFactor", "WAL factor", "×", 0.05], ["wanMbps", "WAN link to AWS", "Mbit/s", 100]]],
+  ["Charts", [["openCharts", "Open charts", "", 10], ["chartRefresh", "Chart refresh", "s", 1], ["chartLoadsPerMin", "Chart loads per minute", "", 1]]],
+  ["Alerting and operations", [["kpis", "KPIs per user service", "", 1], ["scrape", "Scrape interval", "s", 1], ["kpiSeriesBytes", "Bytes per KPI series line", "B", 10],
                                ["rps", "Resource providers", "", 1], ["jsonBytesPerValue", "JSON per value", "B", 1]]],
 ];
 let S = { ...DEFAULTS };
@@ -234,6 +265,7 @@ function brange(lo, hi) {
   return Math.abs(hi - lo) < 1e-9 * Math.max(1, hi) ? f(lo) + " " + u[0] : f(lo) + "–" + f(hi) + " " + u[0];
 }
 const DAY = 86400;
+const mbps = (lo, hi) => (Math.abs(hi - lo) < 1e-9 ? nf(lo * 8 / 1e6) : nf(lo * 8 / 1e6) + "–" + nf(hi * 8 / 1e6)) + " Mbit/s";
 
 // ---------- model
 function compute(s) {
@@ -264,12 +296,13 @@ function compute(s) {
                     d * (scalarComp[1] + specComp[1] + aggComp[1]) + buffer[1]];
   const archDay = [valuesPerDay * s.archLo + specComp[0], valuesPerDay * s.archHi + specComp[1]];
   const writtenDay = [scalarWritten[0] + specWritten, scalarWritten[1] + specWritten];
-  const walDay = [writtenDay[0] * s.walFactor / s.backupCompression, writtenDay[1] * s.walFactor / s.backupCompression];
+  const walRaw = [(writtenDay[0] + aggRaw) * s.walFactor, (writtenDay[1] + aggRaw) * s.walFactor];
+  const walDay = [walRaw[0] / s.backupCompression, walRaw[1] / s.backupCompression];
   const inbound = valuesPerSec * s.jsonBytesPerValue + traces * (s.specPoints * 7 + 500);
   const series = s.services * s.kpis;
   return { prof, polls, pollsPerSec, valuesPerSec, valuesPerDay, rowsPerDay, traces, tracesPerDay, specRaw, specRow,
            scalarWritten, scalarComp, specWritten, specRawDay, specComp, aggRows, aggRowBytes, aggRaw, aggComp,
-           buffer, hot, archDay, writtenDay, walDay, inbound, series, fast, maxSlots };
+           buffer, hot, archDay, writtenDay, walRaw, walDay, inbound, series, fast, maxSlots };
 }
 
 // ---------- rendering helpers
@@ -293,7 +326,28 @@ function moveTip(e) {
   if (y + h > innerHeight - 8) y = e.clientY - h - pad;
   tip.style.left = x + "px"; tip.style.top = y + "px";
 }
-function hideTip() { tip.style.opacity = 0; }
+function hideTip() { tip.style.opacity = 0; tip.classList.remove("wide"); }
+function showTipAt(el, html) {
+  tip.innerHTML = html; tip.classList.add("wide"); tip.style.opacity = 1;
+  const r = el.getBoundingClientRect(), w = tip.offsetWidth, h = tip.offsetHeight;
+  let x = Math.min(r.left, innerWidth - w - 8), y = r.bottom + 8;
+  if (y + h > innerHeight - 8) y = r.top - h - 8;
+  tip.style.left = Math.max(8, x) + "px"; tip.style.top = Math.max(8, y) + "px";
+}
+const TIPS = {};
+function bindTips(root) {
+  root.querySelectorAll("[data-tip]").forEach(el => {
+    const html = () => TIPS[el.dataset.tip];
+    el.addEventListener("mouseenter", () => showTipAt(el, html()));
+    el.addEventListener("mouseleave", hideTip);
+    el.addEventListener("focus", () => showTipAt(el, html()));
+    el.addEventListener("blur", hideTip);
+    el.addEventListener("click", e => { e.stopPropagation(); tip.style.opacity === "1" ? hideTip() : showTipAt(el, html()); });
+  });
+}
+document.addEventListener("click", hideTip);
+const tipRows = (rows, foot) => "<table>" + rows.map(([l, v, t]) =>
+  `<tr${t ? ' class="t"' : ""}><td>${l}</td><td class="n">${v}</td></tr>`).join("") + "</table>" + (foot ? `<div class="foot">${foot}</div>` : "");
 
 function niceMax(v) { const p = Math.pow(10, Math.floor(Math.log10(v || 1))); for (const m of [1, 2, 2.5, 5, 10]) if (m * p >= v) return m * p; return 10 * p; }
 
@@ -333,6 +387,7 @@ function hbars(svgId, items, fmtAxis) {
 // ---------- render
 function render() {
   const m = compute(S), s = S;
+  const hv = (k, label) => `<span class="hoverinfo" tabindex="0" data-tip="${k}">${label}</span>`;
   const hotNow = m.hot(s.hotDays);
 
   $("tiles").innerHTML = [
@@ -351,15 +406,188 @@ function render() {
      R(["Total", m.polls.reduce((a, p) => a + p.p, 0) + " per user service", nf(Math.round(m.pollsPerSec + m.traces)), nf(Math.round(m.valuesPerSec)), ""], { total: true })],
     [1, 2, 3]);
 
+  TIPS.jsonValue = `<b>${s.jsonBytesPerValue} B per value in JSON</b>` + tipRows([
+    ["Compact entry with short ids and timestamp", "~60 B"],
+    ['Fuller entry: {"id":"latency_ms","value":12.4,"observedAt":"2026-12-10T10:41:20Z"} + separator', "69 B"],
+    ["TMF628-style entry repeating the indicator specification (id, name, type, unit)", "~200–300 B"],
+    ["Used for the budget (round planning figure)", s.jsonBytesPerValue + " B", true]],
+    "A TMF628-style payload would make the scalar part 4–5× larger. Change \"JSON per value\" in the assumptions to see the effect.");
+  TIPS.sampleJson = "<b>~7 B per power sample in JSON</b>" + tipRows([
+    ["Example value", "-63.81"], ["Characters, with the separating comma", "7 B", true]],
+    "Values with more decimals or a minus sign and three digits take 8–9 B.");
+  TIPS.envelope = "<b>500 B per trace outside the samples</b>" + tipRows([
+    ["User service id and observation time", "~100 B"],
+    ["Resolution bandwidth, start and end frequency", "~90 B"],
+    ["Field names, brackets, quotes", "~150 B"],
+    ["Estimated total", "~340 B"], ["Rounded up for the budget", "500 B", true]]);
+  TIPS.headers = "<b>HTTP response headers</b>" + tipRows([
+    ["Status line, Date, Content-Type, Content-Length", "~120 B"],
+    ["Cache, connection, server, tracing headers", "~180–380 B"],
+    ["Per response", "~300–500 B", true],
+    [`× ${nf(Math.round(m.pollsPerSec + m.traces))} responses/s`, brange((m.pollsPerSec + m.traces) * 300, (m.pollsPerSec + m.traces) * 500) + "/s", true]],
+    "HTTP/2 header compression (HPACK) shrinks repeated headers a lot; HTTP/1.1 does not.");
   table("t-throughput", ["Measure", "Value", "How it's calculated"], [
     R(["Values per second", nf(Math.round(m.valuesPerSec)), "Σ user services × parameters ÷ interval"], { calc: 2 }),
     R(["Values per day", nf(m.valuesPerDay / 1e9, 2) + " billion", "values/s × 86,400"], { calc: 2 }),
-    R(["Polls per second", nf(Math.round(m.pollsPerSec)), "Σ user services ÷ interval (one request per profile)"], { calc: 2 }),
+    R(["Polls per second", nf(Math.round(m.pollsPerSec)), "Σ user services ÷ interval (one request per profile; see note below)"], { calc: 2 }),
     R(["Spectrum traces per second", nf(m.traces, 1), `${nf(s.services)} × ${s.specPerService} ÷ ${s.specCadence} s`], { calc: 2 }),
-    R(["Inbound JSON", `${bytes(m.inbound)}/s (${nf(m.inbound * 8 / 1e6, 1)} Mbit/s)`,
-       `values × ${s.jsonBytesPerValue} B + traces × (${s.specPoints} × ~7 B + 500 B)`], { calc: 2 }),
-    R(["Per-parameter RP API instead", nf(Math.round(m.valuesPerSec)) + " requests/s", "if a provider needs one request per parameter"], { calc: 2 }),
+    R(["Inbound JSON: scalar values", `${bytes(m.valuesPerSec * s.jsonBytesPerValue)}/s`,
+       `${nf(Math.round(m.valuesPerSec))} values/s × ${hv("jsonValue", s.jsonBytesPerValue + " B per value")}`], { calc: 2 }),
+    R(["Inbound JSON: spectrum", `${bytes(m.traces * (s.specPoints * 7 + 500))}/s`,
+       `${nf(m.traces, 1)} traces/s × (${s.specPoints} samples × ${hv("sampleJson", "~7 B")} + ${hv("envelope", "500 B envelope")})`], { calc: 2 }),
+    R(["Inbound JSON: total", `${bytes(m.inbound)}/s (${nf(m.inbound * 8 / 1e6, 1)} Mbit/s)`,
+       `payload only: HTTP headers (${hv("headers", "~300–500 B per response")}) and TLS are not included`], { calc: 2, total: true }),
   ], [1]);
+
+  const ps = x => bytes(x / DAY) + "/s";
+  const psr = (a, b) => brange(a / DAY, b / DAY) + "/s";
+  const aggRowsPerSec = m.aggRows / DAY;
+  const tableLo = m.writtenDay[0] + m.aggRaw, tableHi = m.writtenDay[1] + m.aggRaw;
+  const compLo = m.scalarComp[0] + m.specComp[0] + m.aggComp[0], compHi = m.scalarComp[1] + m.specComp[1] + m.aggComp[1];
+  TIPS.scalarRow = "<b>One wide row of supervision_sample, before compression</b>" + tipRows([
+    ["Row header (transaction ids, flags)", "24 B"],
+    ["Null bitmap (20 columns) + alignment", "8 B"],
+    ["collected_at (timestamp)", "8 B"],
+    ["user_service_id, profile, padding, catalogue_revision, quality", "16 B"],
+    ["v01–v10: 10 doubles × 8 B", "80 B"],
+    ["b01–b05: 5 booleans, padded", "8 B"],
+    ["Line pointer (slot in the 8 KB page)", "4 B"],
+    ["Table, per row (~55 rows per page)", "~148 B", true],
+    ["Unique index entry (user service, profile, time) at ~90% page fill", "~31 B"],
+    ["Table + index", "~180 B", true],
+  ], "Low end ~150 B: rows with fewer filled slots (a NULL value takes no data bytes). Add ~20 B if TimescaleDB's default index on time alone is kept; it can be disabled. Applies only for the first 12 h; compressed data costs ~2–6 B per value.");
+  TIPS.specRow = "<b>One row of spectrum_trace, before compression</b>" + tipRows([
+    [`Power samples: ${s.specPoints} × ${s.specBytesPerPoint} B`, nf(m.specRaw) + " B"],
+    ["Array header", "24 B"],
+    ["Row header, time, user service, 3 frequencies (RBW, start, end), line pointer", "~70 B"],
+    ["Unique index entry (user service, time)", "~32 B"],
+    ["Total", nf(m.specRow) + " B", true],
+  ], "Spectrum is mostly noise, so compression saves only ~1.2–1.5×.");
+  const profN = m.prof.length;
+  TIPS.aggRows = "<b>Continuous aggregate rows per day</b>" + tipRows([
+    [`5-minute rows: ${nf(s.services)} × ${m.fast} profiles faster than 5 min × 288`, nf(s.services * m.fast * 288)],
+    [`1-hour rows: ${nf(s.services)} × ${profN} profiles × 24`, nf(s.services * profN * 24)],
+    ["Rows per day", nf(m.aggRows), true],
+    ["Row header, time, ids, line pointer, index", "~40 B"],
+    [`min, average, max × ${m.maxSlots} slots × 8 B`, nf(m.maxSlots * 24) + " B"],
+    ["Bytes per row", m.aggRowBytes + " B", true]]);
+  TIPS.walFactor = `<b>Write-ahead log factor ${s.walFactor}×</b>` + tipRows([
+    ["Row data, as written to the table", "1.0×"],
+    ["WAL record headers, index-entry records", "+0.2–0.3×"],
+    ["Full-page images: the first change to a page after each checkpoint logs the whole 8 KB page", "+0.3–0.7×"],
+    ["Typical for insert-heavy tables", "1.5–2×", true]],
+    "Midpoint used; measure with pg_stat_wal under load. Longer checkpoint intervals reduce full-page images.");
+  table("t-tsdb", ["Write", "Rows/s", "Bytes/s", "Per day", "How it's calculated"], [
+    R(["Scalar samples (wide rows)", nf(Math.round(m.pollsPerSec)), psr(...m.scalarWritten), brange(...m.scalarWritten),
+       `1 row per poll × <span class="hoverinfo" tabindex="0" data-tip="scalarRow">${s.rowBytesLo}–${s.rowBytesHi} B</span> (table + index)`], { calc: 4 }),
+    R(["Spectrum traces", nf(m.traces, 1), ps(m.specWritten), bytes(m.specWritten),
+       `1 row per trace × <span class="hoverinfo" tabindex="0" data-tip="specRow">${nf(m.specRow)} B</span> (${s.specPoints} × ${s.specBytesPerPoint} B + frequencies, ids, index)`], { calc: 4 }),
+    R(["Continuous aggregates (refresh)", nf(aggRowsPerSec, 1), ps(m.aggRaw), bytes(m.aggRaw),
+       `${hv("aggRows", nf(m.aggRows / 1e6, 1) + " M rows/day × " + m.aggRowBytes + " B")}, written in periodic refresh batches`], { calc: 4 }),
+    R(["Table writes, total", nf(m.pollsPerSec + m.traces + aggRowsPerSec), psr(tableLo, tableHi), brange(tableLo, tableHi), ""], { total: true }),
+    R(["Write-ahead log generated", "—", psr(...m.walRaw), brange(...m.walRaw), `table writes × ${hv("walFactor", s.walFactor)}`], { calc: 4 }),
+    R(["Compression job output", "—", psr(compLo, compHi), brange(compLo, compHi), `compressed chunks written after ${s.uncompressedHours} h`], { calc: 4 }),
+  ], [1, 2, 3]);
+
+  const fullLo = m.hot(s.hotDays)[0], fullHi = m.hot(s.hotDays)[1];
+  const winRate = (lo, hi, h) => brange(lo / (h * 3600), hi / (h * 3600)) + "/s";
+  TIPS.backupComp = `<b>pgBackRest compression ÷ ${s.backupCompression}</b>` + tipRows([
+    ["WAL with uncompressed row data, lz4 or zstd", "÷ 2–3"],
+    ["Already-compressed TimescaleDB chunks", "÷ ~1.1"],
+    ["Used for WAL", "÷ " + s.backupCompression, true]], "Midpoint; depends on the algorithm and level chosen.");
+  TIPS.archiveTimeout = "<b>archive_timeout = 60 s</b>" + tipRows([
+    ["WAL segment size", "16 MB"],
+    ["Normally archived", "when a segment fills"],
+    ["archive_timeout forces a switch at least every", "60 s", true]],
+    "So at most about one minute of changes is missing from AWS S3 if the site is lost (recovery point objective ≈ 1 min).");
+  TIPS.incr = "<b>Daily incremental backup</b>" + tipRows([
+    ["Copies files changed since the previous backup", ""],
+    ["Changed each day: new compressed chunks + recent uncompressed chunks", brange(compLo, compHi)],
+    ["Older compressed chunks", "unchanged, not copied"]],
+    "A differential (changes since the last full) would grow each day, to about 6 days of data before the next full.");
+  TIPS.fullSize = "<b>Weekly full backup</b>" + tipRows([
+    [`Compressed hot data, ${s.hotDays} days`, brange(m.hot(s.hotDays)[0] - m.buffer[0], m.hot(s.hotDays)[1] - m.buffer[1])],
+    [`Not yet compressed, last ${s.uncompressedHours} h`, brange(...m.buffer)],
+    ["Full backup ≈ hot database", brange(...m.hot(s.hotDays)), true]],
+    "Compressed chunks barely shrink further in the backup.");
+  table("t-s3w", ["Write", "Average", "Burst", "Volume", "How it's calculated"], [
+    R(["Archive: Parquet export", psr(...m.archDay), winRate(...m.archDay, s.archiveWindowH), brange(...m.archDay) + "/day",
+       `once a day; burst over a ${s.archiveWindowH} h export window`], { calc: 4 }),
+    R(["Disaster recovery: WAL archive", psr(...m.walDay), "continuous", brange(...m.walDay) + "/day",
+       `WAL generated ÷ ${hv("backupComp", s.backupCompression)} (pgBackRest compression); pushed every ${hv("archiveTimeout", "≤ 60 s")}`], { calc: 4 }),
+    R(["Disaster recovery: daily incremental", psr(compLo, compHi), winRate(compLo, compHi, s.diffBackupWindowH), brange(compLo, compHi) + "/day",
+       `${hv("incr", "≈ one day of compressed chunks")}; ${s.diffBackupWindowH} h window`], { calc: 4 }),
+    R(["Disaster recovery: weekly full", psr(fullLo / 7, fullHi / 7), winRate(fullLo, fullHi, s.fullBackupWindowH), brange(fullLo, fullHi) + "/week",
+       `${hv("fullSize", "hot database size")}; ${s.fullBackupWindowH} h window`], { calc: 4 }),
+    R(["Total to S3", psr(m.archDay[0] + m.walDay[0] + compLo + fullLo / 7, m.archDay[1] + m.walDay[1] + compHi + fullHi / 7), "—", "", "daily average of all four"], { total: true }),
+  ], [1, 2, 3]);
+
+  // ---- network between components
+  const copyScalarRow = 20 * 4 + (8 + 4 + 2 + 4 + 4 + 10 * 8 + 5) + 2;          // field lengths + data + field count
+  const copySpecRow = 6 * 4 + (8 + 4 + 8 + 8 + 8) + 20 + s.specPoints * (4 + s.specBytesPerPoint) + 2;
+  const toTsdb = m.pollsPerSec * copyScalarRow + m.traces * copySpecRow;
+  const maxP = Math.max(s.p10, s.p60, s.p300);
+  const chartLoadBytes = 2160 * (8 + maxP * 8) + 72 * (s.specPoints * s.specBytesPerPoint + 50);   // 6 h raw at 10 s + 72 spectrum traces
+  const chartRefreshBytes = 2000;
+  const chartDb = s.chartLoadsPerMin / 60 * chartLoadBytes + s.openCharts / s.chartRefresh * chartRefreshBytes;
+  const chartJson = chartDb * 2;
+  const scrapeBytes = m.series * s.kpiSeriesBytes;
+  TIPS.copyScalar = "<b>One scalar row in binary COPY</b>" + tipRows([
+    ["Field count", "2 B"], ["Length word per field: 20 fields × 4 B", "80 B"],
+    ["Data: time 8, ids and profile 10 (4 + 2 + 4), quality 4, 10 doubles 80, 5 booleans 5", "~107 B"],
+    ["Per row on the wire", "~" + copyScalarRow + " B", true]],
+    "No row header or index on the wire, but every field carries a 4-byte length.");
+  TIPS.copySpec = "<b>One spectrum row in binary COPY</b>" + tipRows([
+    ["Field count + 6 length words", "26 B"], ["Time, id, 3 frequencies", "36 B"], ["Array header", "20 B"],
+    [`${s.specPoints} samples × (4 B length + ${s.specBytesPerPoint} B value)`, nf(s.specPoints * (4 + s.specBytesPerPoint)) + " B"],
+    ["Per trace on the wire", "~" + nf(copySpecRow) + " B", true]],
+    "Each array element carries its own length word in binary format, so the wire size is about twice the stored samples.");
+  TIPS.opPg = "<b>Supervisor ↔ operational PostgreSQL</b>" + tipRows([
+    [`Batched work-queue writes (~${nf(3 * s.rps * (m.prof.reduce((a, [i]) => a + 1 / i, 0) + 1 / s.specCadence), 1)}/s) × ~1 KB`, "~7 KB/s"],
+    ["Run state and lease renewals", "~1–5 KB/s"],
+    ["Catalogue and status reads (mostly cached)", "~1–10 KB/s"],
+    ["Registration events", "rare"],
+    ["Estimate, with margin", "~10–50 KB/s", true]]);
+  TIPS.chartLoad = "<b>Data read for one chart load</b>" + tipRows([
+    ["6 h at 10 s", "2,160 points"],
+    [`× (8 B time + ${maxP} values × 8 B)`, bytes(2160 * (8 + maxP * 8))],
+    [`72 spectrum traces (6 h at 300 s) × (${nf(s.specPoints * s.specBytesPerPoint)} B + 50 B)`, bytes(72 * (s.specPoints * s.specBytesPerPoint + 50))],
+    ["Per chart load", bytes(chartLoadBytes), true]],
+    "Assumes the chart opens on the last 6 hours with every parameter of the 10 s profile and a spectrum waterfall.");
+  TIPS.chartRefresh = `<b>~2 KB per chart refresh</b>` + tipRows([
+    [`New points since the last refresh (${s.chartRefresh} s)`, "~2 per parameter at 10 s"],
+    ["× up to 30 parameters × ~16 B (time + value)", "~1 KB"],
+    ["Query and protocol overhead", "~1 KB"],
+    ["Per refresh", "~2 KB", true]]);
+  TIPS.json2x = "<b>JSON is about twice the database bytes</b>" + tipRows([
+    ["Timestamp: 8 B binary", `24 B as "2026-12-10T10:41:20Z"`],
+    ["Value: 8 B double", "~5–8 B as text, plus a comma"],
+    ["Field names and brackets", "extra"]], "Gzip between Traefik and the browser would shrink it 5–10×.");
+  TIPS.gzip = "<b>Gzip on the KPI scrape</b>" + tipRows([
+    ["Text exposition repeats metric names and label keys on every line", ""],
+    ["Typical gzip ratio for Prometheus text", "~8–12×"],
+    [`Per scrape: ${bytes(scrapeBytes)} → about`, bytes(scrapeBytes / 10), true]]);
+  TIPS.kpiLine = `<b>~${s.kpiSeriesBytes} B per KPI series line</b>` + tipRows([
+    ["Example", 'supervision_sla_ok{user_service_id="US-1001",rp_id="RP-A",sla="1"} 1'],
+    ["This example", "70 B"],
+    ["Real ids (UUID-length) and longer names", "~100–120 B", true]],
+    "Plus occasional # HELP and # TYPE lines, negligible per series.");
+  table("t-net", ["Path", "Link", "Average", "Peak or burst", "How it's calculated"], [
+    R(["Resource providers → Supervisor", "provider network", `${bytes(m.inbound)}/s`, "+ HTTP headers", "section 2.1, JSON payload"], { calc: 4 }),
+    R(["Supervisor → TimescaleDB (writes)", "site LAN", `${bytes(toTsdb)}/s`, "batched every few seconds",
+       `${nf(Math.round(m.pollsPerSec))} rows/s × ${hv("copyScalar", "~" + copyScalarRow + " B")} + ${nf(m.traces, 1)} traces/s × ${hv("copySpec", "~" + nf(copySpecRow) + " B")} (binary COPY)`], { calc: 4 }),
+    R(["Supervisor ↔ operational PostgreSQL", "site LAN", hv("opPg", "~10–50 KB/s"), "small", "batched work queue, run state, catalogue reads, registration events (estimate)"], { calc: 4 }),
+    R(["TimescaleDB → streaming replica", "site LAN", psr(...m.walRaw), "follows the write rate", "write-ahead log, per replica"], { calc: 4 }),
+    R(["TimescaleDB → Supervisor (chart reads)", "site LAN", `${bytes(chartDb)}/s`, hv("chartLoad", bytes(chartLoadBytes) + " per chart load"),
+       `${s.chartLoadsPerMin} loads/min × 6 h of raw values + 72 spectrum traces; ${s.openCharts} charts ÷ ${s.chartRefresh} s × ${hv("chartRefresh", "~2 KB")}`], { calc: 4 }),
+    R(["Supervisor → browsers (via Traefik)", "site LAN / users", `${bytes(chartJson)}/s`, "", `chart reads as JSON, ${hv("json2x", "about 2× the database bytes")}`], { calc: 4 }),
+    R(["Prometheus → Supervisor (KPI scrape)", "site LAN", `${bytes(scrapeBytes / s.scrape)}/s`, `${bytes(scrapeBytes)} per scrape (${hv("gzip", "gzip ~10× smaller")})`,
+       `${nf(m.series)} series × ${hv("kpiLine", "~" + s.kpiSeriesBytes + " B")} text, every ${s.scrape} s`], { calc: 4 }),
+    R(["TimescaleDB → AWS S3 (archive)", "WAN to AWS", psr(...m.archDay), winRate(...m.archDay, s.archiveWindowH), "daily Parquet export; burst over the export window"], { calc: 4 }),
+    R(["TimescaleDB → AWS S3 (disaster recovery)", "WAN to AWS", psr(m.walDay[0] + compLo + fullLo / 7, m.walDay[1] + compHi + fullHi / 7),
+       winRate(fullLo, fullHi, s.fullBackupWindowH) + " (" + mbps(fullLo / (s.fullBackupWindowH * 3600), fullHi / (s.fullBackupWindowH * 3600)) + ")",
+       `continuous WAL + daily incremental + weekly full over ${s.fullBackupWindowH} h; size the link or lengthen the window`], { calc: 4 }),
+  ], [2, 3]);
 
   const pollItems = [...m.polls.map(p => ({ label: `${p.i} s profile`, lo: p.polls, hi: p.polls, fmt: nf(Math.round(p.polls)),
       tipHtml: `<b>${p.i} s profile</b><br>${nf(s.services)} ÷ ${p.i} s = ${nf(Math.round(p.polls))} requests/s<br>${nf(Math.round(p.values))} values/s` })),
@@ -393,39 +621,60 @@ function render() {
       v => nf(v / unit[1], unit[1] === 1e12 ? 2 : 0) + " " + unit[0]);
   table("t-hot", ["Component", `${d} days`, "How it's calculated"],
     [...hotItems.map(([l, lo, hi, how]) => R([l, brange(lo, hi), how], { calc: 2 })),
-     R(["Total", brange(...hotNow), "plus index and free-space headroom: size disks at ~1.5×"], { total: true })], [1]);
+     R(["Total", brange(...hotNow), `plus index and free-space headroom: ${hv("headroom", "size disks at ~1.5×")}`], { total: true })], [1]);
 
-  table("t-retention", ["Hot retention", "TimescaleDB (compressed)", "Suggested disk (×1.5)"],
+  TIPS.headroom = "<b>Disk headroom ×1.5</b>" + tipRows([
+    ["Compression job: a chunk exists compressed and uncompressed while it is rewritten", "+ one chunk"],
+    ["Free space for VACUUM and table bloat", "+10–20%"],
+    ["Continuous aggregate indexes, catalog, temporary files", "+5–10%"],
+    ["Growth margin before the next disk expansion", "+20%"],
+    ["Rounded", "×1.5", true]], "WAL on the same disk would need more; keep it separate if possible.");
+  table("t-retention", ["Hot retention", "TimescaleDB (compressed)", `Suggested disk (${hv("headroom", "×1.5")})`],
     [7, 30, 90, 180].map(x => { const h = m.hot(x); return R([`${x} days`, brange(...h), brange(h[0] * 1.5, h[1] * 1.5)], x === s.hotDays ? { total: true } : {}); }),
     [1, 2]);
 
   const dbSize = hotNow;
+  TIPS.twoFull = "<b>Two full backups kept</b>" + tipRows([
+    ["Current full + previous full", "2"],
+    ["Allows restore to any point since the older full", "~7–14 days"]], "The older full is deleted only after the next full completes.");
+  TIPS.walKeep = `<b>${s.walKeepDays} days of WAL kept</b>` + tipRows([
+    ["Point-in-time recovery window", s.walKeepDays + " days"],
+    ["Covers the span of two weekly full backups", "14 days", true]], "WAL older than the oldest kept full backup cannot be used and is expired.");
   table("t-s3", ["Bucket", "Size", "How it's calculated"], [
     R(["Archive, per year", brange(m.archDay[0] * 365, m.archDay[1] * 365), `${brange(...m.archDay)}/day × 365`], { calc: 2 }),
     R(["Archive, per day", brange(...m.archDay), "scalar values × Parquet bytes + spectrum (already compressed)"], { calc: 2 }),
-    R(["Disaster recovery: full backups (2 kept)", brange(dbSize[0] * 2, dbSize[1] * 2), "2 × hot database; compressed chunks shrink little further"], { calc: 2 }),
-    R(["Disaster recovery: WAL, per day", brange(...m.walDay), `written/day × ${s.walFactor} (WAL overhead) ÷ ${s.backupCompression} (pgBackRest compression)`], { calc: 2 }),
-    R([`Disaster recovery: WAL, ${s.walKeepDays} days kept`, brange(m.walDay[0] * s.walKeepDays, m.walDay[1] * s.walKeepDays), `${s.walKeepDays} days of WAL`], { calc: 2 }),
+    R(["Disaster recovery: full backups (2 kept)", brange(dbSize[0] * 2, dbSize[1] * 2), `2 × ${hv("fullSize", "hot database")}; ${hv("twoFull", "2 kept")}`], { calc: 2 }),
+    R(["Disaster recovery: WAL, per day", brange(...m.walDay), `table writes/day (incl. aggregates) × ${hv("walFactor", s.walFactor)} (WAL overhead) ÷ ${hv("backupComp", s.backupCompression)} (pgBackRest compression)`], { calc: 2 }),
+    R([`Disaster recovery: WAL, ${s.walKeepDays} days kept`, brange(m.walDay[0] * s.walKeepDays, m.walDay[1] * s.walKeepDays), `${hv("walKeep", s.walKeepDays + " days")} of WAL`], { calc: 2 }),
+    R(["Restore time from AWS S3 (full database)", (() => { const h = x => x * 8 / (s.wanMbps * 1e6) / 3600; return nf(h(dbSize[0]), 1) + "–" + nf(h(dbSize[1]), 1) + " h"; })(),
+       `hot database ÷ ${nf(s.wanMbps)} Mbit/s WAN link, before WAL replay; AWS charges for data transferred out`], { calc: 2 }),
   ], [1]);
 
   const queueRowPerPoll = 3 * (m.pollsPerSec + m.traces);
   const ticksPerSec = m.prof.reduce((a, [i]) => a + 1 / i, 0) + 1 / s.specCadence;
   const queueBatched = 3 * s.rps * ticksPerSec;
+  TIPS.threeWrites = "<b>3 writes per work-queue run</b>" + tipRows([
+    ["Insert: scheduler creates the due run", "1"],
+    ["Update: a worker claims it with a lease", "1"],
+    ["Update or delete: the run completes", "1"],
+    ["Per run", "3", true]], "Lease renewals for long runs add more; batched runs keep them rare.");
   table("t-db", ["Write", "Per second", "How it's calculated"], [
-    R(["Sample rows (wide, one per poll)", nf(Math.round(m.pollsPerSec)), "polls/s"], { calc: 2 }),
-    R(["Spectrum rows", nf(m.traces, 1), "traces/s"], { calc: 2 }),
-    R(["Bytes written to tables", bytes((m.scalarWritten[1] + m.specWritten) / DAY) + "/s", "high estimate ÷ 86,400"], { calc: 2 }),
-    R(["Work queue, one row per poll", nf(Math.round(queueRowPerPoll)), "3 writes × (polls + spectrum)/s: avoid"], { calc: 2 }),
-    R([`Work queue, batched per RP (${s.rps} RPs)`, nf(queueBatched, 1), `3 writes × ${s.rps} RPs × ticks/s (1/10 + 1/60 + 1/300 + 1/${s.specCadence})`], { calc: 2 }),
+    R(["Work queue, one row per poll", nf(Math.round(queueRowPerPoll)), `${hv("threeWrites", "3 writes")} × (polls + spectrum)/s: avoid`], { calc: 2 }),
+    R([`Work queue, batched per RP (${s.rps} RPs)`, nf(queueBatched, 1), `${hv("threeWrites", "3 writes")} × ${s.rps} RPs × ticks/s (1/10 + 1/60 + 1/300 + 1/${s.specCadence})`], { calc: 2 }),
   ], [1]);
 
   const rejectedSeries = s.services * (s.p10 + s.p60 + s.p300);
+  TIPS.kpiRet = "<b>2–7 days of KPI retention in Prometheus</b>" + tipRows([
+    ["Alert rules look back", "minutes (for: 5m)"],
+    ["Investigating a recent alert", "hours to days"],
+    ["History", "in TimescaleDB, not Prometheus"]]);
   table("t-kpi", ["Measure", "Alerting KPIs (proposed)", "All values in Prometheus (rejected)"], [
     R(["Series", nf(m.series), nf(rejectedSeries)]),
     R(["Samples per second", nf(Math.round(m.series / s.scrape)), nf(Math.round(m.valuesPerSec))]),
-    R(["Retention", "2–7 days, alerting only", "days of history"]),
+    R(["Retention", hv("kpiRet", "2–7 days") + ", alerting only", "days of history"]),
     R(["How it's calculated", `<span class="muted small">${nf(s.services)} × ${s.kpis} KPIs; ÷ ${s.scrape} s scrape</span>`, `<span class="muted small">${nf(s.services)} × ${s.p10 + s.p60 + s.p300} parameters; values/s</span>`]),
   ], [1, 2]);
+  bindTips(document);
 }
 
 // ---------- inputs
