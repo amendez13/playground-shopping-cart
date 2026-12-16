@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Supervision data budget: worst-case formulas</title>
+<style>
+  :root { --ink:#1f2933; --muted:#5f6b7a; --line:#d9dee5; --rate:#dbe8fb; --rateb:#6c8ebf;
+          --size:#dcefdc; --sizeb:#5f9a5a; --const:#eef0f3; --constb:#9aa4b1; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+         color: var(--ink); background: #f7f8fa; }
+  main { max-width: 1180px; margin: 0 auto; padding: 32px 24px 60px; }
+  h1 { font-size: 26px; margin: 0 0 6px; }
+  .lead { color: var(--muted); margin: 0 0 18px; max-width: 900px; }
+  .legend { display: flex; gap: 18px; flex-wrap: wrap; margin-bottom: 26px; font-size: 13px; color: var(--muted); align-items: center; }
+  .card { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 18px 22px 16px; margin-bottom: 22px; }
+  .card h2 { font-size: 17px; margin: 0 0 2px; }
+  .card .what { color: var(--muted); font-size: 13.5px; margin: 0 0 14px; }
+  .rows { display: grid; grid-template-columns: 26px 1fr auto; column-gap: 12px; row-gap: 10px; align-items: center; }
+  .op { font-size: 20px; color: var(--muted); text-align: center; }
+  .expr { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+  .val { font-variant-numeric: tabular-nums; color: var(--muted); font-size: 13px; text-align: right; white-space: nowrap; }
+  .total { border-top: 1px solid var(--line); padding-top: 10px; }
+  .total.val, .total .res { color: var(--ink); font-weight: 700; font-size: 16px; }
+  .x { color: var(--muted); }
+  .p { display: inline-flex; flex-direction: column; align-items: center; border: 1px solid; border-radius: 6px;
+       padding: 2px 8px 1px; font-size: 13px; line-height: 1.25; white-space: nowrap; }
+  .p small { font-size: 11px; color: var(--muted); }
+  .p.rate { background: var(--rate); border-color: var(--rateb); }
+  .p.size { background: var(--size); border-color: var(--sizeb); }
+  .p.const { background: var(--const); border-color: var(--constb); }
+  .frac { display: inline-flex; flex-direction: column; align-items: center; vertical-align: middle; margin: 0 2px; }
+  .frac > .num { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 4px 6px;
+                 padding: 0 4px 5px; border-bottom: 1.5px solid var(--ink); }
+  .frac > .den { display: flex; justify-content: center; align-items: center; gap: 6px; padding: 5px 4px 0; }
+  .paren { font-size: 26px; font-weight: 300; color: var(--muted); }
+  .note { font-size: 13px; color: var(--muted); margin-top: 26px; }
+  code { font-size: 12.5px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Supervision data budget: worst-case formulas</h1>
+  <p class="lead">The six formulas of sheet 3 of the budget workbook, with the same terms as in Excel; brackets are kept only around sums, since a fraction bar already groups its terms. Each cell reference is shown as its parameter name, with the current value underneath. Each line shows its contribution in MB/s (1 MB = 10⁶ B).</p>
+  <div class="legend">
+    <span class="p rate">Rate parameter<small>sheet 1</small></span>
+    <span class="p size">Size parameter<small>sheet 2</small></span>
+    <span class="p const">Constant<small>unit conversion</small></span>
+  </div>
+  <div id="out"></div>
+  <p class="note">Constants: 60 seconds per minute, 3,600 seconds per hour, 86,400 seconds per day; every formula is divided by 1,000,000 to convert bytes per second into MB/s. Values match the workbook; change them there, then update this page.</p>
+</main>
+<script>
+const R = { // sheet 1: rates
+  US: ["User services", 25000, ""], PPM: ["Polls per user service per minute", 7.2, ""],
+  PPP: ["Parameters per poll", 10, ""], SC: ["Spectrum cadence", 300, " s"],
+  ODW: ["Operational database writes", 37, " /s"], CL: ["Chart loads", 30, " /min"],
+  OC: ["Open charts", 500, ""], CRI: ["Chart refresh interval", 20, " s"],
+  HR: ["Hot retention", 30, " days"], FBW: ["Full backup window", 4, " h"],
+  AEW: ["Archive export window", 1, " h"] };
+const S = { // sheet 2: sizes
+  JV: ["JSON per scalar value", 60, " B"], JT: ["JSON per spectrum trace", 3300, " B"],
+  HH: ["HTTP headers per response", 400, " B"], WSR: ["Write per scalar row", 189, " B"],
+  WST: ["Write per spectrum trace", 3282, " B"], ODB: ["Operational database write", 1000, " B"],
+  CLJ: ["Chart load, as JSON", 617760, " B"], CRJ: ["Chart refresh, as JSON", 4000, " B"],
+  SSV: ["Stored per scalar value, compressed", 6, " B"], SST: ["Stored per spectrum trace, compressed", 1333, " B"],
+  HDO: ["Hot data overhead", 1.075, " ×"], APV: ["Archive per scalar value (Parquet)", 4, " B"],
+  WR: ["WAL to S3 per scalar row", 138, " B"], WT: ["WAL to S3 per spectrum trace", 1208, " B"] };
+const C = { 60: "seconds per minute", 3600: "seconds per hour", 86400: "seconds per day" };
+
+const nf = (v) => v.toLocaleString("en-US", { maximumFractionDigits: 3 });
+// Expression nodes: each has html() and v (value).
+const p = (k) => { const [name, v, u] = R[k] || S[k];
+  return { v, html: () => `<span class="p ${R[k] ? "rate" : "size"}">${name}<small>${nf(v)}${u}</small></span>` }; };
+const c = (n) => ({ v: n, html: () => `<span class="p const" title="${C[n] || ""}">${nf(n)}<small>${C[n] || ""}</small></span>` });
+const mul = (...xs) => ({ v: xs.reduce((a, x) => a * x.v, 1), html: () => xs.map(x => x.html()).join('<span class="x">×</span>') });
+const add = (...xs) => ({ v: xs.reduce((a, x) => a + x.v, 0), html: () => xs.map(x => x.html()).join('<span class="x">+</span>') });
+const div = (a, b) => ({ v: a.v / b.v, html: () => `<span class="frac"><span class="num">${a.html()}</span><span class="den">${b.html()}</span></span>` });
+const par = (x) => ({ v: x.v, html: () => `<span class="paren">(</span>${x.html()}<span class="paren">)</span>` });
+
+// Shared sub-expressions, written as in the Excel formulas.
+const polls = () => div(mul(p("US"), p("PPM")), c(60));            // User services × Polls per minute / 60
+const values = () => mul(polls(), p("PPP"));                   // ... × Parameters per poll
+const traces = () => div(p("US"), p("SC"));                          // User services / Spectrum cadence
+
+const flows = [
+  ["1. Resource provider → Supervisor: data collection", "Retrieval only: scalar JSON, spectrum JSON, and HTTP headers on every response.",
+    [mul(values(), p("JV")), mul(traces(), p("JT")), mul(par(add(polls(), traces())), p("HH"))]],
+  ["2. Supervisor → TimescaleDB: writes", "One binary COPY row per poll plus one row per spectrum trace.",
+    [mul(polls(), p("WSR")), mul(traces(), p("WST"))]],
+  ["3. Supervisor → operational PostgreSQL: writes", "Batched work-queue writes.",
+    [mul(p("ODW"), p("ODB"))]],
+  ["4. Dashboard display: Supervisor → browsers", "Initial chart loads plus periodic refreshes of open charts.",
+    [mul(div(p("CL"), c(60)), p("CLJ")), mul(div(p("OC"), p("CRI")), p("CRJ"))]],
+  ["5. Data archival: TimescaleDB → AWS S3", "One day of data (daily Parquet export) uploaded within the export window.",
+    [div(mul(c(86400), par(add(mul(values(), p("APV")), mul(traces(), p("SST"))))), mul(p("AEW"), c(3600)))]],
+  ["6. Database backup: TimescaleDB → AWS S3", "Weekly full backup of the hot database within its window, plus continuous WAL archiving.",
+    [div(mul(p("HR"), c(86400), par(add(mul(values(), p("SSV")), mul(traces(), p("SST")))), p("HDO")), mul(p("FBW"), c(3600))),
+     mul(polls(), p("WR")), mul(traces(), p("WT"))]],
+];
+
+const mb = (v) => nf(Math.round(v / 1e6 * 1000) / 1000) + " MB/s";
+document.getElementById("out").innerHTML = flows.map(([title, what, terms]) => {
+  const total = terms.reduce((a, t) => a + t.v, 0);
+  const rows = terms.map((t, i) =>
+    `<div class="op">${i ? "+" : ""}</div><div class="expr">${t.html()}</div><div class="val">${mb(t.v)}</div>`).join("");
+  return `<section class="card"><h2>${title}</h2><p class="what">${what}</p><div class="rows">${rows}
+    <div class="op total">=</div><div class="expr total"><span>sum ÷ 1,000,000</span></div>
+    <div class="val total res">${mb(total)}</div></div></section>`;
+}).join("");
+</script>
+</body>
+</html>
